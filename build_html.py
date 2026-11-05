@@ -10,6 +10,7 @@ fill = {
     'TITULEK': E(M['titulek']), 'POPIS': E(M['popis']), 'MESTO': E(M['nazev']), 'H1_A': E(M['h1'][0]), 'H1_B': E(M['h1'][1]),
     'PODTITUL': E(M['podtitul']),
     'HLASENI': 'true' if M.get('hlaseni') else 'false',
+    'VEJCE': json.dumps(json.load(open('assets/vejce.json', encoding='utf-8')) if os.path.exists('assets/vejce.json') else [], ensure_ascii=False).replace('</', '<\\/'),
     'MHD': 'true' if mhd.get('gtfs') else 'false',
     'VITR': 'true' if M.get('vitr') else 'false',
     'VITR_ZDROJ': ', vítr © <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0)' if M.get('vitr') else '',

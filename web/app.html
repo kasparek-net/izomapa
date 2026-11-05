@@ -725,6 +725,8 @@ dialog.help ol.vd-list { margin: 0; padding-left: 22px; } ol.vd-list li { margin
     if (!e.quick) return;
     const v = MHD.drawn.find((q) => Math.hypot(q[0] - e.position.x, q[1] - e.position.y) < 18);
     if (v) { mhdFollow(v[2]); return; }
+    const egg = eggsDrawn.find((q) => Math.abs(q.x - e.position.x) < q.w / 2 + 6 && Math.abs(q.y - e.position.y) < q.h / 2 + 6);
+    if (egg) { const [lon, lat] = lonlat(egg.wx, egg.wy); showCard({ title: egg.e.nazev, text: egg.e.text, rows: [], lon, lat }); $('cardLinks').replaceChildren(); return; }
     const [ix, iy] = vpToImg(e.position);
     const b = hit(ix, iy);
     if (b) showBuilding(b); else showPoint(ix, iy);
@@ -1000,7 +1002,7 @@ dialog.help ol.vd-list { margin: 0; padding-left: 22px; } ol.vd-list li { margin
       }
     }
   });
-  if (location.hostname === 'localhost') window.__izo = { trams, skiers, MHD, mhdActive, mhdPos };       // ladění v lokálním náhledu
+  if (location.hostname === 'localhost') window.__izo = { trams, skiers, MHD, mhdActive, mhdPos, eggs: () => eggsDrawn };       // ladění v lokálním náhledu
   function drawSkier(q, sx, ox, oy) {
     const L = q.r.len; let i = 1; while (i < L.length - 1 && L[i] < q.s) i++;
     const a = q.r.w[i - 1], b = q.r.w[i], t = Math.max(0, Math.min(1, (q.s - L[i - 1]) / ((L[i] - L[i - 1]) || 1)));
@@ -1187,6 +1189,50 @@ dialog.help ol.vd-list { margin: 0; padding-left: 22px; } ol.vd-list li { margin
     }
     return true;
   }
+  // easter eggs from assets/vejce.json: small sprites that appear only up close and only at the right moment
+  const EGGS = {{VEJCE}};
+  let eggsDrawn = [];
+  const eggSprite = (w, h, paint) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); paint((col, x, y, a = 1, b = 1) => { g.fillStyle = col; g.fillRect(x, y, a, b); }); return c; };
+  const EGG_SPRITES = {
+    ufo: eggSprite(18, 8, (r) => { r('#9fd8ee', 6, 0, 6, 3); r('#d9f4ff', 7, 0, 2, 1); r('#8f97a3', 2, 3, 14, 2); r('#c8ced6', 0, 4, 18, 2); r('#5c636e', 3, 6, 12, 1); r('#ffe36b', 3, 5); r('#ffe36b', 8, 5); r('#ffe36b', 13, 5); }),
+    truck: eggSprite(11, 6, (r) => { r('#47663a', 0, 0, 7, 4); r('#2e7fb8', 7, 1, 3, 3); r('#2b2b2b', 1, 4, 2, 2); r('#2b2b2b', 7, 4, 2, 2); }),
+    mamut: eggSprite(22, 16, (r) => { r('#6b4326', 3, 2, 15, 9); r('#7d5230', 5, 1, 10, 2); r('#6b4326', 16, 3, 5, 6); r('#5a371e', 20, 8, 2, 7); r('#5a371e', 4, 10, 3, 6); r('#5a371e', 9, 10, 3, 6); r('#5a371e', 14, 10, 3, 6); r('#efe8d4', 17, 9, 2, 1); r('#efe8d4', 15, 10, 2, 1); r('#1a1a1a', 18, 4); r('#4d2f1a', 1, 3, 2, 5); }),
+    periskop: eggSprite(8, 13, (r) => { r('#3f4650', 2, 0, 5, 3); r('#b6dcea', 6, 1, 1, 1); r('#59616c', 3, 3, 2, 8); r('#d9eef6', 0, 11, 8, 1); r('#a9d2e4', 1, 12, 6, 1); }),
+    cert: eggSprite(11, 16, (r) => { r('#b5261e', 3, 3, 5, 9); r('#1c1c1c', 3, 0, 1, 3); r('#1c1c1c', 7, 0, 1, 3); r('#ffd84a', 4, 5); r('#ffd84a', 6, 5); r('#1c1c1c', 3, 12, 2, 4); r('#1c1c1c', 6, 12, 2, 4); r('#7a1610', 8, 8, 2, 1); r('#7a1610', 9, 9, 1, 3); r('#5a5a5a', 0, 2, 1, 13); r('#5a5a5a', 0, 1, 3, 1); }),
+    auto: eggSprite(18, 10, (r) => { r('#f2f5f8', 0, 1, 10, 6); r('#dfe5ea', 10, 3, 7, 4); r('#7fa4bd', 11, 4, 3, 2); r('#fff4b0', 17, 5); r('#26292d', 2, 7, 3, 3); r('#26292d', 12, 7, 3, 3); }),
+  };
+  const eggActive = (e, night, snowy, t) => e.kdy === 'noc' ? night > 0.55 : e.kdy === 'soumrak' ? night > 0.2 && night < 0.7 : e.kdy === 'zima' ? snowy : e.kdy === 'obcas' ? (t % 90) < 25 : true;
+  const eggRoute = (e) => e.path || (e.path = e.trasa.map(([la, lo]) => [(lo - cam.lon0) * cam.kx, (la - cam.lat0) * cam.ky]));
+  function drawEggs(sx, ox, oy, night, snowy, t, cw, ch) {
+    eggsDrawn = [];
+    if (sx < 0.55) return;
+    const k = Math.max(2, Math.round(sx * 2));
+    for (const e of EGGS) {
+      if (!eggActive(e, night, snowy, t)) continue;
+      let wx, wy, flip = false;
+      if (e.trasa) {
+        const P = eggRoute(e), n = P.length - 1, u = ((t * 0.02) % 2), f = (u < 1 ? u : 2 - u) * n, i = Math.min(n - 1, Math.floor(f)), v = f - i;
+        wx = P[i][0] + (P[i + 1][0] - P[i][0]) * v; wy = P[i][1] + (P[i + 1][1] - P[i][1]) * v;
+        const [ax] = toImg(P[i][0], P[i][1], 0), [bx] = toImg(P[i + 1][0], P[i + 1][1], 0); flip = (bx < ax) !== (u >= 1);
+      } else { wx = (e.lon - cam.lon0) * cam.kx; wy = (e.lat - cam.lat0) * cam.ky; }
+      const g = gz(wx, wy), [ix, iy] = toImg(wx, wy, g), X = ox + ix * sx, Y = oy + iy * sx;
+      if (X < -200 || Y < -200 || X > cw + 200 || Y > ch + 200) continue;
+      const sp = EGG_SPRITES[e.typ], w = sp.width * k, h = sp.height * k;
+      if (e.typ === 'ufo') {
+        const bob = Math.sin(t * 1.3) * 3 * k, top = Y - 95 * k + bob, lift = (t * 0.1) % 1, tr = EGG_SPRITES.truck;
+        ctx.fillStyle = 'rgba(190,240,255,0.28)';
+        ctx.beginPath(); ctx.moveTo(X - 5 * k, top + h); ctx.lineTo(X + 5 * k, top + h); ctx.lineTo(X + 22 * k, Y); ctx.lineTo(X - 22 * k, Y); ctx.closePath(); ctx.fill();
+        ctx.drawImage(tr, Math.round(X - tr.width * k / 2), Math.round(Y - tr.height * k - lift * 70 * k), tr.width * k, tr.height * k);
+        ctx.drawImage(sp, Math.round(X - w / 2), Math.round(top), w, h);
+        eggsDrawn.push({ e, wx, wy, x: X, y: top + h / 2, w, h });
+        continue;
+      }
+      const dY = Math.round(Y - h);
+      if (flip) { ctx.save(); ctx.translate(Math.round(X), 0); ctx.scale(-1, 1); ctx.drawImage(sp, -w / 2, dY, w, h); ctx.restore(); }
+      else ctx.drawImage(sp, Math.round(X - w / 2), dY, w, h);
+      eggsDrawn.push({ e, wx, wy, x: X, y: Y - h / 2, w, h });
+    }
+  }
   // vánoční strom na náměstí Míru (v zimě, večer svítí)
   const xmas = (() => {
     const c = document.createElement('canvas'); c.width = 30; c.height = 48; const g = c.getContext('2d');
@@ -1362,6 +1408,7 @@ dialog.help ol.vd-list { margin: 0; padding-left: 22px; } ol.vd-list li { margin
         ctx.globalAlpha = on; ctx.fillRect(X0 + Math.round(lx * k), Y0 + Math.round(ly * k), k, k); ctx.globalAlpha = 1;
       });
     }
+    drawEggs(sx, ox, oy, night, snowy, t, cw, ch);
     // kouř z komínů
     if ($('l-smoke').checked && sx > 0.3) {
       // kouř: v létě vůbec, na jaře jen ojediněle, na podzim a v zimě víc (ale ne z každého domu)

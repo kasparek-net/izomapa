@@ -12,6 +12,9 @@ has_wind = bool(config.get('vitr'))
 assert f"if ({'true' if has_wind else 'false'}) {{ loadWind();" in page
 assert ('vítr © ' in page) == has_wind
 
+eggs = re.search(r'const EGGS = (\[.*?\]);\n', page, re.S)
+assert eggs and all(e['text'] and (e.get('trasa') or e.get('lat')) for e in json.loads(eggs.group(1)))
+
 headers = open('site/_headers').read()
 for prefix in ('/tiles/*', '/preview/*'):
     assert re.search(re.escape(prefix) + r'\n  Cache-Control: public, max-age=31536000, immutable', headers)
