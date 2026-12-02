@@ -18,7 +18,7 @@ from geo import CHUNKS, HALF, MESTO, chunk_center, chunk_dir, to_local
 URL = (MESTO.get('mhd') or {}).get('gtfs')
 if not URL: print('mesto.json nemá mhd.gtfs – MHD se vynechá'); sys.exit()
 Z = 'build/gtfs.zip'
-if URL.startswith('http') and ('--stahnout' in sys.argv or not os.path.exists(Z) or time.time() - os.path.getmtime(Z) > 86400):
+if '://' in URL and ('--stahnout' in sys.argv or not os.path.exists(Z) or time.time() - os.path.getmtime(Z) > 86400):
     try:
         subprocess.run(['curl', '-sL', '-m', '120', '-o', Z + '.tmp', URL], check=True)
         if zipfile.ZipFile(Z + '.tmp').testzip(): raise zipfile.BadZipFile('poškozený soubor v zipu')
