@@ -12,15 +12,21 @@ Místo adresy může být v mhd.gtfs "build/gtfs.zip" z nastroje/gtfs_cz.py, pak
 """
 import csv, io, json, os, subprocess, sys, time, zipfile
 import shapely
-from nastroje.gtfs_casy import cekani_na_konecne, dopln_mezicasy
-from geo import CHUNKS, HALF, MESTO, chunk_center, to_local
+from nastroje.gtfs_casy import cekani_na_konecne, dopln_mezicasy, pravidelna_linka
+from geo import CHUNKS, HALF, MESTO, chunk_center, chunk_dir, to_local
 
 URL = (MESTO.get('mhd') or {}).get('gtfs')
-if not URL: sys.exit('mesto.json nemá mhd.gtfs – MHD se vynechá')
+if not URL: print('mesto.json nemá mhd.gtfs – MHD se vynechá'); sys.exit()
 Z = 'build/gtfs.zip'
 if URL.startswith('http') and ('--stahnout' in sys.argv or not os.path.exists(Z) or time.time() - os.path.getmtime(Z) > 86400):
-    subprocess.run(['curl', '-sL', '-m', '120', '-o', Z + '.tmp', URL], check=True)
-    zipfile.ZipFile(Z + '.tmp').testzip(); os.replace(Z + '.tmp', Z)
+    try:
+        subprocess.run(['curl', '-sL', '-m', '120', '-o', Z + '.tmp', URL], check=True)
+        if zipfile.ZipFile(Z + '.tmp').testzip(): raise zipfile.BadZipFile('poškozený soubor v zipu')
+        os.replace(Z + '.tmp', Z)
+    except (subprocess.CalledProcessError, zipfile.BadZipFile, OSError) as e:
+        if not os.path.exists(Z): raise
+        # výpadek dopravce nemá shodit stavbu: starší jízdní řád je lepší než žádný
+        print(f'VAROVÁNÍ: GTFS se nepodařilo stáhnout ({e}), beru starý {Z} z {time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(Z)))}')
 zf = zipfile.ZipFile(Z)
 T = lambda n: (csv.DictReader(io.TextIOWrapper(zf.open(n + '.txt'), encoding='utf-8-sig')))
 sec = lambda t: (lambda h, m, s: h * 3600 + m * 60 + s)(*map(int, t.split(':')))
@@ -39,7 +45,7 @@ if 'shapes.txt' in zf.namelist():
     used = {t['shape_id'] for t in trips}
     pts = {}
     for r in T('shapes'):
-        if r['shape_id'] in used: pts.setdefault(r['shape_id'], []).append((int(r['shape_pt_sequence']), float(r['shape_pt_lon']), float(r['shape_pt_lat']), float(r['shape_dist_traveled'] or 0)))
+        if r['shape_id'] in used: pts.setdefault(r['shape_id'], []).append((int(r['shape_pt_sequence']), float(r['shape_pt_lon']), float(r['shape_pt_lat']), float(r.get('shape_dist_traveled') or 0)))
     # autobusové trasy na silnici (nastroje/trasy_na_silnici.py): tvary dopravce vedou k zastávkám na chodník a kousek vedle osy
     BUS = {t['shape_id'] for t in trips if KIND(int(RT[t['route_id']]['route_type'] or 3)) == 3}
     SIL = None
@@ -54,6 +60,7 @@ if 'shapes.txt' in zf.namelist():
         if SIL and k in BUS: l = shapely.LineString(SIL.uprav(list(l.coords)))
         SI[k] = len(shapes); SLEN[k] = (l.length, v[-1][3] or 1.0)
         shapes.append([[round(a, 1), round(b, 1)] for a, b in shapely.simplify(l, 1.0).coords])
+    if any(not pts[k][-1][3] for k in SI): print('VAROVÁNÍ: shapes.txt bez shape_dist_traveled – vozidla na těch trasách budou stát na začátku')
     trips = [t for t in trips if t['shape_id'] in SI]
 TI = {t['trip_id'] for t in trips}
 st = {}
@@ -65,6 +72,16 @@ for r in T('stop_times'):
     td = r.get('departure_time') or ta
     st.setdefault(r['trip_id'], []).append((int(r['stop_sequence']), sec(ta) if ta else None, sec(td) if td else None, float(r.get('shape_dist_traveled') or 0), r['stop_id']))
 st = {trip_id: dopln_mezicasy(rows) for trip_id, rows in st.items()}
+# zastávka GTFS bývá v ose silnice nebo kus od stanovišť: autobusovou přichytit k bodu OSM bus_stop s podobným názvem (do 80 m)
+if os.path.exists('data_all/infrastructure.parquet'):
+    from nastroje.zastavky import osm_zastavky, prichyt
+    _druh = {}
+    for t in trips:
+        for z in st.get(t['trip_id'], []): _druh.setdefault(z[4], set()).add(KIND(int(RT[t['route_id']]['route_type'] or 3)))
+    _near = AREA.buffer(100)
+    _bus = {k: v for k, v in SXY.items() if _druh.get(k) == {3} and _near.contains(shapely.Point(v))}   # jen autobusové: tramvaj ani vlak ne na sloupek autobusu
+    print('zastávek přichycených k OSM:', prichyt(_bus, SN, osm_zastavky('data_all/infrastructure.parquet')), 'z', len(_bus))
+    SXY.update(_bus)
 if 'shapes.txt' not in zf.namelist():                      # GTFS bez tvarů tras (např. IDS JMK): trasa mezi zastávkami po silnicích z mapy
     import road_route
     near = AREA.buffer(300)
@@ -88,11 +105,11 @@ routes, RI = [], {}
 for rid in dict.fromkeys(t['route_id'] for t in trips):
     RI[rid] = len(routes); routes.append([RT[rid]['route_short_name'], KIND(int(RT[rid]['route_type'] or 3))])
 services = {}
-for c in T('calendar'):
+for c in T('calendar') if 'calendar.txt' in zf.namelist() else []:      # GTFS smí mít jen jeden z obou kalendářů
     if c['service_id'] not in SV: continue
     services[c['service_id']] = [[int(c[d]) for d in ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')],
                                  int(c['start_date']), int(c['end_date']), [], []]
-for c in T('calendar_dates'):
+for c in T('calendar_dates') if 'calendar_dates.txt' in zf.namelist() else []:
     if c['service_id'] not in SV: continue
     s = services.setdefault(c['service_id'], [[0] * 7, 0, 0, [], []])
     s[3 if c['exception_type'] == '1' else 4].append(int(c['date']))
@@ -110,8 +127,8 @@ if MESTO.get('vlak') and os.path.exists('build/vlaky/vlaky_mhd.json'):
         z_ = t[6]; out.append([t[0] + _r, t[1] + _s, t[2], t[3], t[4], nid(t[5]), [q for i in range(0, len(z_), 2) for q in (nid(z_[i]), z_[i + 1])]])
     print('vlaků z celostátního jízdního řádu', len(_v['trips']))
 for t in trips:
-    if routes[RI[t['route_id']]][1] != 2 and len(routes[RI[t['route_id']]][0]) > 4: continue   # poptávková doprava apod. bez pravidelné trasy; vlaky mají dlouhá čísla
-    s = sorted(st.get(t['trip_id'], []))
+    if not pravidelna_linka(*routes[RI[t['route_id']]][:2]): continue   # poptávková doprava apod. bez pravidelné trasy
+    s = st.get(t['trip_id'], [])
     if len(s) < 2 or t['shape_id'] not in SI: continue
     L, gl = SLEN[t['shape_id']]; k = L / gl                     # vzdálenost z jízdního řádu -> délka trasy v mapě
     t0 = s[0][1]; seq = []; zs = []
@@ -125,7 +142,7 @@ for t in trips:
         seq += [a - t0, round(dist * k)]
         if d > a: seq += [d - t0, round(dist * k)]              # pobyt v zastávce
         zs += [nid(nm), a - t0]
-    out.append([RI[t['route_id']], SI[t['shape_id']], t['service_id'], t0, seq, nid(t['trip_headsign'] or s[-1][4] or ''), zs])
+    out.append([RI[t['route_id']], SI[t['shape_id']], t['service_id'], t0, seq, nid(t.get('trip_headsign') or s[-1][4] or ''), zs])
 # čekání na konečné (q[7] = s do odjezdu, kdy vůz už stojí na první zastávce): GTFS čekání nezná, spoj začíná až odjezdem
 print('spojů s čekáním na konečné', cekani_na_konecne(out, lambda q: routes[q[0]][1]))
 out.sort(key=lambda q: q[3])
@@ -147,7 +164,7 @@ import heapq as _hq, math as _m
 _gk = lambda p: (round(p[0] / 2) * 2, round(p[1] / 2) * 2)
 _g = {}
 for _c in CHUNKS:
-    _f = 'build/info_src.json' if tuple(_c) == (0, 0) else f'build/c{_c[0]}_{_c[1]}/info_src.json'
+    _f = f'{chunk_dir(_c)}/info_src.json'
     if not os.path.exists(_f): continue
     _cx, _cy = chunk_center(_c)
     for _t in json.load(open(_f, encoding='utf-8')).get('trams') or []:
